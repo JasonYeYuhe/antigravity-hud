@@ -1,7 +1,7 @@
 'use strict';
 
 const { discoverCdpTargets, evaluateInTarget, findAvailableCdpPort } = require('./cdp');
-const { buildFloatingPillScript, pillId } = require('./injector');
+const { buildFloatingPillScript, injectPill, pillId } = require('./injector');
 const { createDashboardServer } = require('./server');
 const { collectSnapshot } = require('./collector');
 const { loadConfig } = require('./config');
@@ -62,7 +62,7 @@ async function startWatchDaemon(options = {}) {
         try {
           const exists = await evaluateInTarget(target.webSocketDebuggerUrl, hasPillExpr(info.pillKey), 2500);
           if (!exists) {
-            await evaluateInTarget(target.webSocketDebuggerUrl, script, 4000);
+            await injectPill(target, script);
             injected += 1;
             onLog(`[watch] Injected Antigravity HUD pill into "${target.title || target.url}" (port ${target.port})`);
           }

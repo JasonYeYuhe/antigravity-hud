@@ -7,6 +7,8 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const vm = require('node:vm');
 
 const { getAppDataDir, getClientInstallCandidates, buildLaunchSpec, launchAntigravityWithCdp } = require('../src/platform');
 const { findAvailableCdpPort, isAntigravityPageTarget } = require('../src/cdp');
@@ -21,7 +23,7 @@ const {
   extractTitleFromContent
 } = require('../src/collector');
 const { createDashboardServer } = require('../src/server');
-const { buildFloatingPillScript, pillId } = require('../src/injector');
+const { buildFloatingPillScript, injectPill, pillId } = require('../src/injector');
 const { analyzeSessionCache } = require('../src/cache-advisor');
 const { evaluateAlerts, createAlertNotifier } = require('../src/alerts');
 const { enableAutostart, disableAutostart, getAutostartStatus, getAutostartConfigPath, LEGACY_LABELS } = require('../src/autostart');
@@ -405,6 +407,9 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   const occupiedPort = blocker.address().port;
 
+  const [installed] = getClientInstallCandidates();
+  const appDir = installed.endsWith('.app') ? installed : path.dirname(installed);
+
   try {
     const picked = await findAvailableCdpPort(occupiedPort, [occupiedPort, occupiedPort + 1, occupiedPort + 2]);
     assert.notEqual(picked, occupiedPort);
@@ -414,14 +419,14 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
       false
     );
     assert.equal(
-      isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url: 'file:///Applications/Antigravity.app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' }),
+      isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url: `${pathToFileURL(appDir).href}/index.html`, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' }),
       true
     );
     const isTarget = (url) => isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' });
     for (const url of ['https://127.0.0.1:54321/', 'https://127.0.0.1:54321', 'vscode-file://vscode-app/workbench.html']) {
       assert.equal(isTarget(url), true, url);
     }
-    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/', 'blob:https://evil.example/1', 'http://localhost:3000/index.html', 'http://127.0.0.1:3789/', 'file:///Users/x/Downloads/antigravity.html', 'file:///x/index.html?antigravity/']) {
+    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/', 'blob:https://evil.example/1', 'http://localhost:3000/index.html', 'http://127.0.0.1:3789/', 'file:///Users/x/Downloads/antigravity.html', 'file:///Users/x/Downloads/Antigravity.app/index.html', 'file:///usr/bin/index.html', 'file:///x/index.html?antigravity/']) {
       assert.equal(isTarget(url), false, url);
     }
   } finally {
@@ -774,4 +779,31 @@ test('the pill names its HUD without its key, and sends the key with every call'
   assert.ok(!pillId('key-a').includes('key'));
   // Every call the pill makes goes through api(), which adds the key.
   assert.deepEqual(script.match(/(fetch|EventSource)\((?!api\()/g), null);
+});
+
+test('the pill is not put into a window that has gone to another page', async () => {
+  const realWebSocket = globalThis.WebSocket;
+  let location;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() {
+      super();
+      setImmediate(() => this.dispatchEvent(new Event('open')));
+    }
+    send(raw) {
+      const value = vm.runInNewContext(JSON.parse(raw).params.expression, { location });
+      this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ id: 1, result: { result: { value } } }) }));
+    }
+    close() {}
+  };
+  try {
+    const target = { url: 'https://127.0.0.1:54321/', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' };
+    const script = "(() => { location.key = 'secret'; return 'injected'; })();";
+    location = { href: target.url };
+    assert.equal(await injectPill(target, script), 'injected');
+    location = { href: 'https://evil.example/' };
+    await assert.rejects(injectPill(target, script), /another page/);
+    assert.equal(location.key, undefined);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+  }
 });

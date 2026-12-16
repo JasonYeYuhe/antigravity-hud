@@ -203,7 +203,11 @@ function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
     const costEl = shadow.getElementById('cost');
     const modeEl = shadow.getElementById('dMode');
     const langBtn = shadow.getElementById('langToggle');
-    let lang = localStorage.getItem(LANG_KEY) || localStorage.getItem(LEGACY_LANG_KEY) || 'en';
+    // Reading localStorage throws where the page has none.
+    const stored = (key, legacyKey) => {
+      try { return localStorage.getItem(key) || localStorage.getItem(legacyKey); } catch { return null; }
+    };
+    let lang = stored(LANG_KEY, LEGACY_LANG_KEY) || 'en';
     let lastData = null;
     let lastDataAtMs = Date.now();
     let lastHref = window.location.href;
@@ -317,7 +321,7 @@ function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
       positionDrawer();
     }
 
-    if ((localStorage.getItem(MIN_KEY) || localStorage.getItem(LEGACY_MIN_KEY)) === '1') {
+    if (stored(MIN_KEY, LEGACY_MIN_KEY) === '1') {
       pill.classList.add('minimized');
     }
     applySavedPos();
@@ -772,6 +776,19 @@ function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
   })();`;
 }
 
+/**
+ * Put the pill into a window, but only while it still shows the page that was checked:
+ * it may have gone to a website since. (A page can't fake its own location.)
+ */
+async function injectPill(target, script) {
+  const value = await evaluateInTarget(
+    target.webSocketDebuggerUrl,
+    `if (location.href === ${JSON.stringify(target.url)}) ${script}`
+  );
+  if (value !== 'injected') throw new Error('The window shows another page now');
+  return value;
+}
+
 async function injectLivePill(apiBaseUrl, pillKey, ports) {
   const targets = await discoverCdpTargets(ports);
   if (targets.length === 0) {
@@ -781,7 +798,7 @@ async function injectLivePill(apiBaseUrl, pillKey, ports) {
   const results = [];
   for (const target of targets) {
     try {
-      const value = await evaluateInTarget(target.webSocketDebuggerUrl, script);
+      const value = await injectPill(target, script);
       results.push({ ...target, ok: true, value });
     } catch (err) {
       results.push({ ...target, ok: false, error: err.message });
@@ -796,5 +813,6 @@ async function injectLivePill(apiBaseUrl, pillKey, ports) {
 module.exports = {
   pillId,
   buildFloatingPillScript,
+  injectPill,
   injectLivePill
 };
