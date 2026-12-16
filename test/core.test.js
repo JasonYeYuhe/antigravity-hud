@@ -350,15 +350,15 @@ test('autostart creates new Antigravity HUD config and cleans up legacy antigrav
         fs.writeFileSync(lp, 'legacy', 'utf8');
       }
 
-      const enabled = enableAutostart({ platform, homeDir: tmpHome, dryRun: true, port: 3789 });
+      const enabled = enableAutostart({ platform, homeDir: tmpHome, env: {}, dryRun: true, port: 3789 });
       assert.equal(enabled.enabled, true);
       assert.ok(fs.existsSync(enabled.configPath));
       for (const lp of legacyPaths) {
         assert.equal(fs.existsSync(lp), false);
       }
-      assert.equal(getAutostartStatus({ platform, homeDir: tmpHome }).enabled, true);
+      assert.equal(getAutostartStatus({ platform, homeDir: tmpHome, env: {} }).enabled, true);
 
-      const disabled = disableAutostart({ platform, homeDir: tmpHome, dryRun: true });
+      const disabled = disableAutostart({ platform, homeDir: tmpHome, env: {}, dryRun: true });
       assert.equal(disabled.enabled, false);
       assert.equal(fs.existsSync(enabled.configPath), false);
     }
