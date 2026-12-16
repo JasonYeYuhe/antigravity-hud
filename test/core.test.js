@@ -3,9 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const vm = require('node:vm');
 
 const { getAppDataDir, getClientInstallCandidates, buildLaunchSpec, launchAntigravityWithCdp } = require('../src/platform');
 const { findAvailableCdpPort, isAntigravityPageTarget } = require('../src/cdp');
@@ -20,7 +23,7 @@ const {
   extractTitleFromContent
 } = require('../src/collector');
 const { createDashboardServer } = require('../src/server');
-const { buildFloatingPillScript } = require('../src/injector');
+const { buildFloatingPillScript, injectPill, pillId } = require('../src/injector');
 const { analyzeSessionCache } = require('../src/cache-advisor');
 const { evaluateAlerts, createAlertNotifier } = require('../src/alerts');
 const { enableAutostart, disableAutostart, getAutostartStatus, getAutostartConfigPath, LEGACY_LABELS } = require('../src/autostart');
@@ -347,15 +350,15 @@ test('autostart creates new Antigravity HUD config and cleans up legacy antigrav
         fs.writeFileSync(lp, 'legacy', 'utf8');
       }
 
-      const enabled = enableAutostart({ platform, homeDir: tmpHome, dryRun: true, port: 3789 });
+      const enabled = enableAutostart({ platform, homeDir: tmpHome, env: {}, dryRun: true, port: 3789 });
       assert.equal(enabled.enabled, true);
       assert.ok(fs.existsSync(enabled.configPath));
       for (const lp of legacyPaths) {
         assert.equal(fs.existsSync(lp), false);
       }
-      assert.equal(getAutostartStatus({ platform, homeDir: tmpHome }).enabled, true);
+      assert.equal(getAutostartStatus({ platform, homeDir: tmpHome, env: {} }).enabled, true);
 
-      const disabled = disableAutostart({ platform, homeDir: tmpHome, dryRun: true });
+      const disabled = disableAutostart({ platform, homeDir: tmpHome, env: {}, dryRun: true });
       assert.equal(disabled.enabled, false);
       assert.equal(fs.existsSync(enabled.configPath), false);
     }
@@ -404,6 +407,9 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   const occupiedPort = blocker.address().port;
 
+  const [installed] = getClientInstallCandidates();
+  const appDir = installed.endsWith('.app') ? installed : path.dirname(installed);
+
   try {
     const picked = await findAvailableCdpPort(occupiedPort, [occupiedPort, occupiedPort + 1, occupiedPort + 2]);
     assert.notEqual(picked, occupiedPort);
@@ -413,9 +419,16 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
       false
     );
     assert.equal(
-      isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url: 'file:///Applications/Antigravity.app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' }),
+      isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url: `${pathToFileURL(appDir).href}/index.html`, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' }),
       true
     );
+    const isTarget = (url) => isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' });
+    for (const url of ['https://127.0.0.1:54321/', 'https://127.0.0.1:54321', 'vscode-file://vscode-app/workbench.html']) {
+      assert.equal(isTarget(url), true, url);
+    }
+    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/', 'blob:https://evil.example/1', 'http://localhost:3000/index.html', 'http://127.0.0.1:3789/', 'file:///Users/x/Downloads/antigravity.html', 'file:///Users/x/Downloads/Antigravity.app/index.html', 'file:///usr/bin/index.html', 'file:///x/index.html?antigravity/']) {
+      assert.equal(isTarget(url), false, url);
+    }
   } finally {
     await new Promise((resolve) => blocker.close(resolve));
   }
@@ -598,5 +611,199 @@ test('Pulse Bridge v1 enforces Host/Origin security, 4-digit pairing, Bearer aut
   } finally {
     await srv.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// fetch() won't send a chosen Host or a bare "//" path, so these go through http.
+function rawRequest(port, { body, ...opts }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, ...opts }, (res) => {
+      let text = '';
+      const done = () => resolve({ status: res.statusCode, cors: res.headers['access-control-allow-origin'], text });
+      res.on('data', (chunk) => {
+        text += chunk;
+        if (String(res.headers['content-type']).includes('event-stream')) {
+          done();
+          req.destroy();
+        }
+      });
+      res.on('end', done);
+    });
+    req.setTimeout(3000, () => req.destroy(new Error(`no answer: ${opts.path}`)));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+async function withHud(run) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hud-access-'));
+  const srv = createDashboardServer({
+    port: 0,
+    brainDir: tmpDir,
+    configPath: path.join(tmpDir, 'config.json'),
+    bridgeStorePath: path.join(tmpDir, 'bridge.json'),
+    officialQuotaPath: path.join(tmpDir, 'official-quota.json'),
+    bridgeFilePath: path.join(tmpDir, 'pulse-snapshot.json')
+  });
+  const info = await srv.start();
+  try {
+    await run(info);
+  } finally {
+    await srv.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+const READS = ['/api/health', '/api/snapshot', '/api/pulse', '/api/stream', '/api/sessions', '/api/export', '/api/export?format=json', '/api/config', '/api/session/x'];
+
+test('other web pages can neither read the HUD nor act on it', async () => {
+  await withHud(async ({ port }) => {
+    const pending = JSON.parse((await rawRequest(port, { path: '/api/bridge/pair', method: 'POST', body: '{"client":"cli-pulse"}' })).text);
+    const writes = [
+      ['/api/config', '{"lang":"en"}'],
+      [`/api/ui/bridge/pair/${pending.requestId}/decision`, '{"decision":"approve"}'],
+      ['/api/ui/bridge/clients/x/revoke', '']
+    ];
+    const strangers = [
+      { Origin: 'https://evil.example' },
+      { Origin: 'null' },
+      { Origin: 'http://127.0.0.1:8000' },
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site' },
+      { Host: `evil.example:${port}` },
+      { Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` }
+    ];
+    for (const headers of strangers) {
+      for (const p of READS) {
+        const res = await rawRequest(port, { path: p, headers });
+        assert.deepEqual([res.status, res.cors], [403, undefined], `GET ${p} ${JSON.stringify(headers)}`);
+      }
+      for (const [p, body] of writes) {
+        const res = await rawRequest(port, { path: p, method: 'POST', headers, body });
+        assert.deepEqual([res.status, res.cors], [403, undefined], `POST ${p} ${JSON.stringify(headers)}`);
+        assert.equal((await rawRequest(port, { path: p, method: 'OPTIONS', headers })).status, 403);
+      }
+    }
+    const bridgePreflight = await rawRequest(port, { path: '/api/bridge/pair', method: 'OPTIONS', headers: { Origin: `http://127.0.0.1:${port}` } });
+    assert.deepEqual([bridgePreflight.status, bridgePreflight.cors], [403, undefined]);
+
+    const wrongKey = await rawRequest(port, { path: '/api/snapshot?key=wrong', headers: { Origin: 'https://evil.example' } });
+    assert.equal(wrongKey.status, 403);
+
+    const snap = JSON.parse((await rawRequest(port, { path: '/api/snapshot' })).text);
+    assert.equal(snap.bridge.pendingPairing.code, pending.code, 'nobody but the user may decide');
+    assert.equal(snap.bridge.pairedCount, 0);
+  });
+});
+
+test('the pill, the HUD\'s own pages and local tools keep working', async () => {
+  await withHud(async ({ port, url, pillKey }) => {
+    for (const origin of ['https://127.0.0.1:54321', 'vscode-file://vscode-app', 'null']) {
+      const headers = { Origin: origin };
+      for (const p of ['/api/snapshot', '/api/stream']) {
+        const res = await rawRequest(port, { path: `${p}?key=${pillKey}`, headers });
+        assert.deepEqual([res.status, res.cors], [200, origin], `${p} ${origin}`);
+      }
+      const preflight = await rawRequest(port, { path: `/api/config?key=${pillKey}`, method: 'OPTIONS', headers });
+      assert.deepEqual([preflight.status, preflight.cors], [204, origin]);
+      const saved = await rawRequest(port, { path: `/api/config?key=${pillKey}`, method: 'POST', headers, body: '{"lang":"en"}' });
+      assert.deepEqual([saved.status, saved.cors], [200, origin]);
+    }
+    assert.equal((await rawRequest(port, { path: '/api/config', method: 'POST', headers: { Origin: url }, body: '{"lang":"zh"}' })).status, 200);
+    for (const p of READS.filter((r) => r !== '/api/session/x')) {
+      assert.equal((await rawRequest(port, { path: p })).status, 200, p);
+    }
+    for (const site of ['same-origin', 'none']) {
+      assert.equal((await rawRequest(port, { path: '/api/snapshot', headers: { 'Sec-Fetch-Site': site } })).status, 200);
+    }
+    assert.equal((await rawRequest(port, { path: '/', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 200, 'a link to the Web UI');
+    assert.equal((await fetch(`${url}/`)).headers.get('x-frame-options'), 'DENY');
+    const all = JSON.stringify([(await rawRequest(port, { path: '/api/snapshot' })).text, (await rawRequest(port, { path: '/app.js' })).text]);
+    assert.ok(!all.includes(pillKey), 'the key is only in the pill');
+  });
+});
+
+test('a URL that cannot be parsed does not end the HUD', async () => {
+  await withHud(async ({ port }) => {
+    for (const p of ['//', '/api/session/%', '/api/ui/bridge/clients/%/revoke']) {
+      const method = p.endsWith('/revoke') ? 'POST' : 'GET';
+      assert.equal((await rawRequest(port, { path: p, method })).status, 400, p);
+    }
+    assert.equal((await rawRequest(port, { path: '/api/health' })).status, 200);
+  });
+});
+
+test('a removed app loses its access', async () => {
+  await withHud(async ({ port }) => {
+    const call = async (p, opts = {}) => JSON.parse((await rawRequest(port, { path: p, ...opts })).text);
+    const pending = await call('/api/bridge/pair', { method: 'POST', body: '{"client":"cli-pulse","clientName":"CLI Pulse","nonce":"n"}' });
+    await call(`/api/ui/bridge/pair/${pending.requestId}/decision`, { method: 'POST', body: '{"decision":"approve"}' });
+    const { token } = await call(`${pending.pollUrl}?nonce=n`);
+    const telemetry = async () => (await rawRequest(port, { path: '/api/bridge/telemetry', headers: { Authorization: `Bearer ${token}` } })).status;
+    assert.equal(await telemetry(), 200);
+
+    const [client] = (await call('/api/snapshot')).bridge.clients;
+    assert.equal(client.clientName, 'CLI Pulse');
+    assert.equal(client.tokenHash, undefined);
+    const revoke = { path: `/api/ui/bridge/clients/${client.clientId}/revoke`, method: 'POST' };
+    assert.equal((await rawRequest(port, revoke)).status, 200);
+    assert.equal(await telemetry(), 401);
+    assert.equal((await rawRequest(port, revoke)).status, 404);
+  });
+});
+
+test('privacy-safe telemetry keeps the title and the conversation ID out of alerts', () => {
+  for (const [contextPct, conversationId] of [[78, 'conv-secret-1'], [92, 'conv-secret-1'], [92, 'context']]) {
+    const active = {
+      conversationId, title: 'Secret title', contextPct, latestContextTokens: 50000,
+      cacheHealth: { state: 'cooling', ttlRemainingSec: 30 }
+    };
+    const snapshot = { activeSession: active, summary: { today: { costUsd: 9 } } };
+    const config = { alerts: { contextWarnPct: 75, dailyBudgetUsd: 5 } };
+    snapshot.alerts = evaluateAlerts(snapshot, config);
+
+    const safe = buildPulseBridgePayload(snapshot, config, { privacySafe: true });
+    assert.equal(safe.alerts.length, 3);
+    assert.ok(!/secret/i.test(JSON.stringify(safe)), JSON.stringify(safe.alerts));
+    assert.ok(!safe.alerts.some((a) => a.id.endsWith(conversationId)), JSON.stringify(safe.alerts));
+    assert.deepEqual([safe.alerts[0].id, safe.alerts[2].id], ['daily_budget', `cache_cooling_${safe.activeSession.conversationHash}`]);
+    assert.ok(safe.alerts[1].message.includes(`${contextPct}%`));
+    assert.ok(buildPulseBridgePayload(snapshot, config).alerts[1].message.includes('Secret title'));
+  }
+});
+
+test('the pill names its HUD without its key, and sends the key with every call', () => {
+  const script = buildFloatingPillScript('http://127.0.0.1:3789', 'key-a');
+  assert.ok(script.includes(pillId('key-a')));
+  assert.notEqual(pillId('key-a'), pillId('key-b'));
+  assert.ok(!pillId('key-a').includes('key'));
+  // Every call the pill makes goes through api(), which adds the key.
+  assert.deepEqual(script.match(/(fetch|EventSource)\((?!api\()/g), null);
+});
+
+test('the pill is not put into a window that has gone to another page', async () => {
+  const realWebSocket = globalThis.WebSocket;
+  let location;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() {
+      super();
+      setImmediate(() => this.dispatchEvent(new Event('open')));
+    }
+    send(raw) {
+      const value = vm.runInNewContext(JSON.parse(raw).params.expression, { location });
+      this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ id: 1, result: { result: { value } } }) }));
+    }
+    close() {}
+  };
+  try {
+    const target = { url: 'https://127.0.0.1:54321/', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' };
+    const script = "(() => { location.key = 'secret'; return 'injected'; })();";
+    location = { href: target.url };
+    assert.equal(await injectPill(target, script), 'injected');
+    location = { href: 'https://evil.example/' };
+    await assert.rejects(injectPill(target, script), /another page/);
+    assert.equal(location.key, undefined);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
   }
 });

@@ -1,14 +1,15 @@
 'use strict';
 
 const { discoverCdpTargets, evaluateInTarget, findAvailableCdpPort } = require('./cdp');
-const { buildFloatingPillScript } = require('./injector');
+const { buildFloatingPillScript, injectPill, pillId } = require('./injector');
 const { createDashboardServer } = require('./server');
 const { collectSnapshot } = require('./collector');
 const { loadConfig } = require('./config');
 const { evaluateAlerts, createAlertNotifier } = require('./alerts');
 const { launchAntigravityWithCdp } = require('./platform');
 
-const CHECK_HOST_EXPR = 'Boolean(document.getElementById("ag-hud-pill-host"))';
+// A pill from an earlier HUD process holds a key this one refuses, so it has to be replaced.
+const hasPillExpr = (pillKey) => `document.getElementById("ag-hud-pill-host")?.dataset.hud === "${pillId(pillKey)}"`;
 
 /**
  * Start the Antigravity HUD server and continuously watch for Antigravity CDP windows,
@@ -55,13 +56,13 @@ async function startWatchDaemon(options = {}) {
 
       const targets = await discoverCdpTargets(cdpPorts);
       let injected = 0;
-      const script = buildFloatingPillScript(info.url);
+      const script = buildFloatingPillScript(info.url, info.pillKey);
 
       for (const target of targets) {
         try {
-          const exists = await evaluateInTarget(target.webSocketDebuggerUrl, CHECK_HOST_EXPR, 2500);
+          const exists = await evaluateInTarget(target.webSocketDebuggerUrl, hasPillExpr(info.pillKey), 2500);
           if (!exists) {
-            await evaluateInTarget(target.webSocketDebuggerUrl, script, 4000);
+            await injectPill(target, script);
             injected += 1;
             onLog(`[watch] Injected Antigravity HUD pill into "${target.title || target.url}" (port ${target.port})`);
           }

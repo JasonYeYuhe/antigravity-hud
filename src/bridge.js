@@ -35,6 +35,10 @@ function getOfficialQuotaPath(env = process.env, homeDir = os.homedir(), platfor
   return path.join(xdgConfig, 'antigravity-hud', 'official-quota.json');
 }
 
+function isLoopbackHost(rawHost) {
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(rawHost || '').trim().toLowerCase());
+}
+
 /**
  * Validate Host & Origin headers on /api/bridge/* endpoints to prevent
  * DNS rebinding and cross-origin browser CSRF attacks.
@@ -48,14 +52,31 @@ function validateBridgeHeaders(req) {
   if (!host) {
     return { ok: false, status: 403, error: 'Missing Host header' };
   }
-  const isLocalHost =
-    /^127\.0\.0\.1(:\d+)?$/.test(host) ||
-    /^localhost(:\d+)?$/.test(host) ||
-    /^\[::1\](:\d+)?$/.test(host);
-  if (!isLocalHost) {
+  if (!isLoopbackHost(host)) {
     return { ok: false, status: 403, error: 'Bridge endpoints only accept loopback Host headers' };
   }
   return { ok: true };
+}
+
+/**
+ * Who may call the HUD's other endpoints: the HUD's own pages, local tools (no Origin),
+ * and the pill, which runs inside Antigravity's windows and proves itself with the key
+ * the HUD put into it. Every other web page is refused. Origins can't tell the pill
+ * apart: Antigravity uses https://127.0.0.1:<any port>, vscode-file:// and "null".
+ * A page's frames, images and no-cors requests have no Origin; browsers mark them with
+ * Sec-Fetch-Site. Opening the Web UI from a link stays possible.
+ */
+function checkCaller(req, pathname, key, pillKey) {
+  const { host, origin, 'sec-fetch-site': site } = req.headers;
+  if (!isLoopbackHost(host)) {
+    return { ok: false, error: 'Only loopback Host headers are accepted' };
+  }
+  const foreign = origin
+    ? origin !== `http://${host}`
+    : pathname.startsWith('/api/') && Boolean(site) && site !== 'same-origin' && site !== 'none';
+  if (!foreign) return { ok: true, corsOrigin: null };
+  if (key && key === pillKey) return { ok: true, corsOrigin: origin };
+  return { ok: false, error: 'Other web pages may not use the HUD' };
 }
 
 function sanitizeOfficialQuota(raw, nowMs = Date.now()) {
@@ -386,6 +407,7 @@ module.exports = {
   getBridgeStorePath,
   getOfficialQuotaPath,
   validateBridgeHeaders,
+  checkCaller,
   sanitizeOfficialQuota,
   matchPoolForModel,
   computeOfficialQuotaAdvice,

@@ -175,7 +175,7 @@ async function cmdServe(flags, withLiveInject = false) {
   }
 
   if (withLiveInject) {
-    const res = await injectLivePill(info.url);
+    const res = await injectLivePill(info.url, info.pillKey);
     if (res.injected > 0) {
       console.log(`Injected floating HUD pill into ${res.injected} Antigravity window(s).`);
     } else {

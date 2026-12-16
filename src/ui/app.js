@@ -679,7 +679,21 @@ function renderCliPulseCard(cp, bridge, quota) {
       ? `Pulse Bridge v1 监听在 <code>http://127.0.0.1:3789/api/bridge/hello</code>（仅限本机 loopback，需 4 位配对码确认，不传对话内容与凭证）。`
       : `Pulse Bridge v1 is listening at <code>http://127.0.0.1:3789/api/bridge/hello</code> (loopback-only, 4-digit pairing confirmation, zero prompt/credential transfer).`);
   }
+  for (const c of (bridge && bridge.clients) || []) {
+    const seen = new Date(c.lastSeenAt).toLocaleString();
+    parts.push(`<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:6px">
+      <span>${isZh ? '已配对' : 'Paired'}: <b>${esc(c.clientName || c.client)}</b> <span class="muted">${isZh ? '最近连接' : 'last seen'} ${esc(seen)}</span></span>
+      <button class="btn" data-revoke="${esc(c.clientId)}" type="button">${isZh ? '移除' : 'Remove'}</button>
+    </div>`);
+  }
   body.innerHTML = parts.join('');
+  for (const btn of body.querySelectorAll('[data-revoke]')) {
+    btn.addEventListener('click', () => {
+      fetch('/api/ui/bridge/clients/' + encodeURIComponent(btn.dataset.revoke) + '/revoke', { method: 'POST' })
+        .then(() => fetchSnapshot())
+        .catch(() => {});
+    });
+  }
   if (pending) {
     const sendDecision = (decision) => {
       fetch('/api/ui/bridge/pair/' + encodeURIComponent(pending.requestId) + '/decision', {

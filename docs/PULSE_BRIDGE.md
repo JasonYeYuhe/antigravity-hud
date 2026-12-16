@@ -15,7 +15,9 @@
 1. **`Host` validation**: Only `127.0.0.1[:port]`, `localhost[:port]`, or `[::1][:port]` are accepted (`403` otherwise).
 2. **`Origin` rejection**: Any request carrying an `Origin` header is rejected with `403` (prevents browser CSRF and DNS rebinding). No `Access-Control-Allow-Origin` header is emitted on `/api/bridge/*`.
 3. **4-digit in-window pairing**: Clients cannot silently obtain a token; the user must explicitly click **Allow** in the Antigravity HUD floating drawer or Web UI while matching a 4-digit code.
-4. **Scoped Bearer tokens**: Stored as SHA-256 hashes in `~/.config/antigravity-hud/bridge.json` (mode `0600`).
+4. **Scoped Bearer tokens**: Stored as SHA-256 hashes in `~/.config/antigravity-hud/bridge.json` (mode `0600`). The Web UI lists paired apps and can remove each one; a removed app gets `401` and has to pair again.
+
+The HUD's other endpoints (`/api/snapshot`, `/api/stream`, `/api/config`, `/api/ui/*`, …) are not part of the bridge and carry conversation titles. They require a loopback `Host`, and refuse (`403`) any request that comes from another web page (by `Origin`, or by `Sec-Fetch-Site` where a browser sends no `Origin`), unless it has the key the HUD gives the pill it injects. The key is new each time the HUD starts. Local tools, which send neither header, can still use them.
 
 ## Endpoints
 
@@ -88,4 +90,4 @@ Returns `{ "status": "pending" | "denied" | "expired" }`, or once approved by th
 ```
 
 ### 5. Read Privacy-Safe Telemetry — `GET /api/bridge/telemetry` (`Authorization: Bearer <token>`, scope `read:telemetry`)
-Returns `schemaVersion: 2` telemetry with `conversationHash`, `cacheExpiresAt` (for SwiftUI `Text(timerInterval:)`), `burnRate`, `toolBloat`, `quota.source`, and `alerts` — omitting raw conversation titles and file paths.
+Returns `schemaVersion: 2` telemetry with `conversationHash`, `cacheExpiresAt` (for SwiftUI `Text(timerInterval:)`), `burnRate`, `toolBloat`, `quota.source`, and `alerts` — omitting raw conversation titles and IDs (also from `alerts`) and file paths.

@@ -2,6 +2,9 @@
 
 const http = require('http');
 const net = require('net');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { getClientInstallCandidates } = require('./platform');
 
 const DEFAULT_CDP_PORTS = [9223, 9222, 9224, 9229, 9333];
 
@@ -66,11 +69,21 @@ function fetchJson(url, timeoutMs = 1200) {
   });
 }
 
+// The pill carries the HUD's key and shows conversation titles, so it only goes into Antigravity's
+// own windows: https://127.0.0.1:<any port>, the IDE's vscode-file://, or files of the installed app.
+// A website can have any title, also in Antigravity's built-in browser.
+const ANTIGRAVITY_ADDRESS = /^(https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)|vscode-file:\/\/|app:\/\/)/i;
+
+const APP_FILES = getClientInstallCandidates()
+  .map((p) => (p.endsWith('.app') ? p : path.dirname(p)))
+  .filter((dir) => /antigravity/i.test(path.basename(dir)))
+  .map((dir) => `${pathToFileURL(dir).href}/`);
+
 function isAntigravityPageTarget(target) {
   if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
   const url = String(target.url || '');
   const title = String(target.title || '');
-  if (url.startsWith('devtools://') || url.startsWith('data:') || url.startsWith('about:')) return false;
+  if (!ANTIGRAVITY_ADDRESS.test(url) && !APP_FILES.some((prefix) => url.startsWith(prefix))) return false;
   if (
     title.toLowerCase().includes('antigravity') ||
     url.includes('workbench') ||
