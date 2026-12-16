@@ -417,6 +417,13 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
       isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url: 'file:///Applications/Antigravity.app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' }),
       true
     );
+    const isTarget = (url) => isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' });
+    for (const url of ['https://127.0.0.1:54321/', 'https://127.0.0.1:54321', 'http://localhost:3000/x', 'vscode-file://vscode-app/workbench.html']) {
+      assert.equal(isTarget(url), true, url);
+    }
+    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/']) {
+      assert.equal(isTarget(url), false, url);
+    }
   } finally {
     await new Promise((resolve) => blocker.close(resolve));
   }
@@ -696,6 +703,7 @@ test('the pill, the HUD\'s own pages and local tools keep working', async () => 
     for (const p of READS.filter((r) => r !== '/api/session/x')) {
       assert.equal((await rawRequest(port, { path: p })).status, 200, p);
     }
+    assert.equal((await fetch(`${url}/`)).headers.get('x-frame-options'), 'DENY');
     const all = JSON.stringify([(await rawRequest(port, { path: '/api/snapshot' })).text, (await rawRequest(port, { path: '/app.js' })).text]);
     assert.ok(!all.includes(pillKey), 'the key is only in the pill');
   });

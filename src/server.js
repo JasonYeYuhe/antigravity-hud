@@ -431,7 +431,9 @@ function createDashboardServer(options = {}) {
     const ext = path.extname(fullPath);
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      // No page may show the HUD in a frame and trick the user into clicking "Allow".
+      'X-Frame-Options': 'DENY'
     });
     fs.createReadStream(fullPath).pipe(res);
   }
