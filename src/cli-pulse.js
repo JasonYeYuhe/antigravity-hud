@@ -191,10 +191,11 @@ function buildPulseBridgePayload(snapshot, config = {}, options = {}) {
       costUsd: m.costUsd
     })),
     alerts: (snapshot?.alerts || []).map((a) => ({
-      id: a.id,
+      // The ids of session alerts end in the conversation's id, their messages name its title.
+      id: privacySafe && active?.conversationId ? a.id.replace(active.conversationId, conversationHash) : a.id,
       level: a.level,
       title: a.titleEn,
-      message: a.messageEn
+      message: (privacySafe && a.untitledEn) || a.messageEn
     })),
     endpoints: {
       hudUrl: `http://127.0.0.1:${config.port ?? 3789}`,

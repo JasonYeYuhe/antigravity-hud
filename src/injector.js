@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { discoverCdpTargets, evaluateInTarget } = require('./cdp');
 
 /**
@@ -8,7 +9,12 @@ const { discoverCdpTargets, evaluateInTarget } = require('./cdp');
  * Features: draggable with position persistence, double-click collapse, SSE live updates,
  * cache TTL advisor, tool bloat attribution, subagent rollup badge, and threshold alerts.
  */
-function buildFloatingPillScript(apiBaseUrl) {
+/** Tells one HUD's pill from another's without giving away its key. */
+function pillId(pillKey) {
+  return crypto.createHash('sha256').update(String(pillKey)).digest('hex').slice(0, 12);
+}
+
+function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
   const safeUrl = JSON.stringify(apiBaseUrl);
   return `(() => {
     const HOST_ID = 'ag-hud-pill-host';
@@ -35,6 +41,7 @@ function buildFloatingPillScript(apiBaseUrl) {
 
     const host = document.createElement('div');
     host.id = HOST_ID;
+    host.dataset.hud = ${JSON.stringify(pillId(pillKey))};
     host.style.cssText = 'position:fixed;right:20px;bottom:112px;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,sans-serif;';
     const shadow = host.attachShadow({ mode: 'open' });
 
@@ -188,6 +195,7 @@ function buildFloatingPillScript(apiBaseUrl) {
     document.documentElement.appendChild(host);
 
     const apiBase = ${safeUrl};
+    const api = (path) => apiBase + path + '?key=' + ${JSON.stringify(pillKey)};
     const pill = shadow.getElementById('pill');
     const drawer = shadow.getElementById('drawer');
     const dot = shadow.getElementById('dot');
@@ -244,7 +252,7 @@ function buildFloatingPillScript(apiBaseUrl) {
       }
       applyLangLabels();
       if (lastData) applySnapshot(lastData);
-      fetch(apiBase + '/api/config', {
+      fetch(api('/api/config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lang })
@@ -330,6 +338,8 @@ function buildFloatingPillScript(apiBaseUrl) {
     document.addEventListener('pointerdown', onDocPointerDown, true);
     window.__agHudCleanup = () => {
       if (tickTimer) clearInterval(tickTimer);
+      if (pollTimer) clearInterval(pollTimer);
+      if (es) es.close();
       window.removeEventListener('resize', onResize);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
@@ -409,7 +419,7 @@ function buildFloatingPillScript(apiBaseUrl) {
       window.open(apiBase, '_blank', 'noopener');
     });
     shadow.getElementById('openCliPulse').addEventListener('click', () => {
-      fetch(apiBase + '/api/integrations/cli-pulse/open', { method: 'POST' }).catch(() => {
+      fetch(api('/api/integrations/cli-pulse/open'), { method: 'POST' }).catch(() => {
         window.open('https://github.com/cli-pulse/cli-pulse', '_blank', 'noopener');
       });
     });
@@ -524,7 +534,7 @@ function buildFloatingPillScript(apiBaseUrl) {
             '</div>' +
           '</div>';
         const sendDecision = (decision) => {
-          fetch(apiBase + '/api/ui/bridge/pair/' + encodeURIComponent(pendingPair.requestId) + '/decision', {
+          fetch(api('/api/ui/bridge/pair/' + encodeURIComponent(pendingPair.requestId) + '/decision'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ decision })
@@ -721,12 +731,13 @@ function buildFloatingPillScript(apiBaseUrl) {
 
     async function fetchOnce() {
       try {
-        const res = await fetch(apiBase + '/api/snapshot', { cache: 'no-store' });
+        const res = await fetch(api('/api/snapshot'), { cache: 'no-store' });
         if (!res.ok) return;
         applySnapshot(await res.json());
       } catch {}
     }
 
+    let es = null;
     let pollTimer = null;
     function startPollingFallback() {
       if (pollTimer) return;
@@ -741,7 +752,7 @@ function buildFloatingPillScript(apiBaseUrl) {
         return;
       }
       try {
-        const es = new EventSource(apiBase + '/api/stream');
+        es = new EventSource(api('/api/stream'));
         es.addEventListener('snapshot', (ev) => {
           modeEl.textContent = 'SSE';
           if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -761,12 +772,12 @@ function buildFloatingPillScript(apiBaseUrl) {
   })();`;
 }
 
-async function injectLivePill(apiBaseUrl, ports) {
+async function injectLivePill(apiBaseUrl, pillKey, ports) {
   const targets = await discoverCdpTargets(ports);
   if (targets.length === 0) {
     return { injected: 0, targets: [] };
   }
-  const script = buildFloatingPillScript(apiBaseUrl);
+  const script = buildFloatingPillScript(apiBaseUrl, pillKey);
   const results = [];
   for (const target of targets) {
     try {
@@ -783,6 +794,7 @@ async function injectLivePill(apiBaseUrl, ports) {
 }
 
 module.exports = {
+  pillId,
   buildFloatingPillScript,
   injectLivePill
 };

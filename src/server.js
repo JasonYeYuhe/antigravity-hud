@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +19,7 @@ const {
   BRIDGE_VERSION,
   SUPPORTED_SCOPES,
   validateBridgeHeaders,
+  checkCaller,
   computeOfficialQuotaAdvice,
   createBridgeManager
 } = require('./bridge');
@@ -39,8 +41,8 @@ function sendJson(res, statusCode, payload, { cors = true } = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store'
   };
-  if (cors) {
-    headers['Access-Control-Allow-Origin'] = '*';
+  if (cors && res.corsOrigin) {
+    headers['Access-Control-Allow-Origin'] = res.corsOrigin;
   }
   res.writeHead(statusCode, headers);
   res.end(body);
@@ -78,6 +80,9 @@ function createDashboardServer(options = {}) {
   const configPath = options.configPath || getConfigPath();
   const bridge = options.bridge || createBridgeManager({ storePath: options.bridgeStorePath, quotaPath: options.officialQuotaPath });
 
+  // Only the pill this HUD injects knows it; a restarted HUD makes a new one.
+  const pillKey = crypto.randomBytes(16).toString('hex');
+
   const sseClients = new Set();
   let fsWatcher = null;
   let debounceTimer = null;
@@ -104,6 +109,7 @@ function createDashboardServer(options = {}) {
     snapshot.bridge = {
       version: BRIDGE_VERSION,
       pairedCount: bridge.listClients().length,
+      clients: bridge.listClients(),
       pendingPairing: bridge.getPendingPairingForUi()
     };
     snapshot.cliPulse = cliPulseStatus;
@@ -156,13 +162,27 @@ function createDashboardServer(options = {}) {
     if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
   }
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer((req, res) => {
+    // A URL that can't be parsed must not end the HUD.
+    handleRequest(req, res).catch(() => {
+      if (res.headersSent) res.destroy();
+      else sendJson(res, 400, { ok: false, error: 'Bad request' });
+    });
+  });
+
+  async function handleRequest(req, res) {
     const reqUrl = new URL(req.url || '/', `http://${host}:${port}`);
     const pathname = reqUrl.pathname;
 
+    const caller = checkCaller(req, reqUrl.searchParams.get('key'), pillKey);
+    if (!caller.ok) {
+      return sendJson(res, 403, { ok: false, error: caller.error });
+    }
+    res.corsOrigin = caller.corsOrigin;
+
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
+        ...(caller.corsOrigin ? { 'Access-Control-Allow-Origin': caller.corsOrigin } : {}),
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type'
       });
@@ -286,12 +306,20 @@ function createDashboardServer(options = {}) {
       }
     }
 
+    // "Remove" next to a paired app in the Web UI
+    if (pathname.startsWith('/api/ui/bridge/clients/') && pathname.endsWith('/revoke') && req.method === 'POST') {
+      const clientId = decodeURIComponent(pathname.slice('/api/ui/bridge/clients/'.length, -'/revoke'.length));
+      const revoked = bridge.revokeClient(clientId);
+      scheduleBroadcast();
+      return sendJson(res, revoked ? 200 : 404, { ok: revoked });
+    }
+
     if (pathname === '/api/stream') {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
-        'Access-Control-Allow-Origin': '*'
+        ...(caller.corsOrigin ? { 'Access-Control-Allow-Origin': caller.corsOrigin } : {})
       });
       res.write(`retry: 3000\n\n`);
       sseClients.add(res);
@@ -336,7 +364,6 @@ function createDashboardServer(options = {}) {
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': `attachment; filename="antigravity-hud-${stamp}.json"`,
-          'Access-Control-Allow-Origin': '*',
           'Cache-Control': 'no-store'
         });
         return res.end(body);
@@ -345,7 +372,6 @@ function createDashboardServer(options = {}) {
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="antigravity-hud-${stamp}.csv"`,
-        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store'
       });
       return res.end(csv);
@@ -408,7 +434,7 @@ function createDashboardServer(options = {}) {
       'Cache-Control': 'no-store'
     });
     fs.createReadStream(fullPath).pipe(res);
-  });
+  }
 
   return {
     server,
@@ -420,6 +446,7 @@ function createDashboardServer(options = {}) {
           const addr = server.address();
           resolve({
             host,
+            pillKey,
             port: typeof addr === 'object' && addr ? addr.port : port,
             url: `http://${host}:${typeof addr === 'object' && addr ? addr.port : port}`
           });

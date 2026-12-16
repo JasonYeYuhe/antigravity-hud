@@ -43,7 +43,8 @@ function evaluateAlerts(snapshot, config = {}) {
         titleZh: '上下文窗口告急',
         titleEn: 'Context Window Critical',
         messageZh: `会话「${active.title}」上下文已达 ${active.contextPct}%，建议立刻使用 /compact。`,
-        messageEn: `Session "${active.title}" is at ${active.contextPct}% context. Consider running /compact.`
+        messageEn: `Session "${active.title}" is at ${active.contextPct}% context. Consider running /compact.`,
+        untitledEn: `The current session is at ${active.contextPct}% context. Consider running /compact.`
       });
     } else if (active.contextPct >= warnPct) {
       alerts.push({
@@ -52,7 +53,8 @@ function evaluateAlerts(snapshot, config = {}) {
         titleZh: '上下文偏高',
         titleEn: 'High Context Usage',
         messageZh: `会话「${active.title}」上下文已达 ${active.contextPct}%（阈值 ${warnPct}%）。`,
-        messageEn: `Session "${active.title}" reached ${active.contextPct}% context (threshold ${warnPct}%).`
+        messageEn: `Session "${active.title}" reached ${active.contextPct}% context (threshold ${warnPct}%).`,
+        untitledEn: `The current session reached ${active.contextPct}% context (threshold ${warnPct}%).`
       });
     }
 
