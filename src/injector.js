@@ -209,6 +209,8 @@ function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
     let lastHref = window.location.href;
     let langOverrideUntil = 0;
     let tickTimer = null;
+    let pollTimer = null;
+    let es = null;
 
     function getActiveTabConversationId() {
       try {
@@ -737,8 +739,6 @@ function buildFloatingPillScript(apiBaseUrl, pillKey = '') {
       } catch {}
     }
 
-    let es = null;
-    let pollTimer = null;
     function startPollingFallback() {
       if (pollTimer) return;
       modeEl.textContent = 'POLL';

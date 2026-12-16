@@ -192,7 +192,9 @@ function buildPulseBridgePayload(snapshot, config = {}, options = {}) {
     })),
     alerts: (snapshot?.alerts || []).map((a) => ({
       // The ids of session alerts end in the conversation's id, their messages name its title.
-      id: privacySafe && active?.conversationId ? a.id.replace(active.conversationId, conversationHash) : a.id,
+      id: privacySafe && active?.conversationId && a.id.endsWith(`_${active.conversationId}`)
+        ? a.id.slice(0, -active.conversationId.length) + conversationHash
+        : a.id,
       level: a.level,
       title: a.titleEn,
       message: (privacySafe && a.untitledEn) || a.messageEn

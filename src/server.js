@@ -106,10 +106,11 @@ function createDashboardServer(options = {}) {
       snapshot.quota.source = officialQuota ? 'official' : 'estimate';
       snapshot.quota.official = officialQuota ? { ...officialQuota, advice } : null;
     }
+    const clients = bridge.listClients();
     snapshot.bridge = {
       version: BRIDGE_VERSION,
-      pairedCount: bridge.listClients().length,
-      clients: bridge.listClients(),
+      pairedCount: clients.length,
+      clients,
       pendingPairing: bridge.getPendingPairingForUi()
     };
     snapshot.cliPulse = cliPulseStatus;
@@ -174,13 +175,13 @@ function createDashboardServer(options = {}) {
     const reqUrl = new URL(req.url || '/', `http://${host}:${port}`);
     const pathname = reqUrl.pathname;
 
-    const caller = checkCaller(req, reqUrl.searchParams.get('key'), pillKey);
+    const caller = checkCaller(req, pathname, reqUrl.searchParams.get('key'), pillKey);
     if (!caller.ok) {
       return sendJson(res, 403, { ok: false, error: caller.error });
     }
     res.corsOrigin = caller.corsOrigin;
 
-    if (req.method === 'OPTIONS') {
+    if (req.method === 'OPTIONS' && !pathname.startsWith('/api/bridge/')) {
       res.writeHead(204, {
         ...(caller.corsOrigin ? { 'Access-Control-Allow-Origin': caller.corsOrigin } : {}),
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',

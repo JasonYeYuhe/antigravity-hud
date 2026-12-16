@@ -66,14 +66,17 @@ function fetchJson(url, timeoutMs = 1200) {
   });
 }
 
+// The pill carries the HUD's key and shows conversation titles, so it only goes into Antigravity's
+// own windows: https://127.0.0.1:<any port>, the IDE's vscode-file://, or files of the app. A website
+// can have any title, also in Antigravity's built-in browser.
+const ANTIGRAVITY_ADDRESS =
+  /^(https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)|vscode-file:\/\/|app:\/\/|file:\/\/[^?#]*antigravity[^/?#]*\/)/i;
+
 function isAntigravityPageTarget(target) {
   if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
   const url = String(target.url || '');
   const title = String(target.title || '');
-  if (url.startsWith('devtools://') || url.startsWith('data:') || url.startsWith('about:')) return false;
-  // The pill carries the HUD's key and shows conversation titles: never put it into a website,
-  // whatever its title says. Antigravity's own windows are local.
-  if (/^https?:/i.test(url) && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url)) return false;
+  if (!ANTIGRAVITY_ADDRESS.test(url)) return false;
   if (
     title.toLowerCase().includes('antigravity') ||
     url.includes('workbench') ||

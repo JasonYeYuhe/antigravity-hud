@@ -63,13 +63,18 @@ function validateBridgeHeaders(req) {
  * and the pill, which runs inside Antigravity's windows and proves itself with the key
  * the HUD put into it. Every other web page is refused. Origins can't tell the pill
  * apart: Antigravity uses https://127.0.0.1:<any port>, vscode-file:// and "null".
+ * A page's frames, images and no-cors requests have no Origin; browsers mark them with
+ * Sec-Fetch-Site. Opening the Web UI from a link stays possible.
  */
-function checkCaller(req, key, pillKey) {
-  const { host, origin } = req.headers;
+function checkCaller(req, pathname, key, pillKey) {
+  const { host, origin, 'sec-fetch-site': site } = req.headers;
   if (!isLoopbackHost(host)) {
     return { ok: false, error: 'Only loopback Host headers are accepted' };
   }
-  if (!origin || origin === `http://${host}`) return { ok: true, corsOrigin: null };
+  const foreign = origin
+    ? origin !== `http://${host}`
+    : pathname.startsWith('/api/') && Boolean(site) && site !== 'same-origin' && site !== 'none';
+  if (!foreign) return { ok: true, corsOrigin: null };
   if (key && key === pillKey) return { ok: true, corsOrigin: origin };
   return { ok: false, error: 'Other web pages may not use the HUD' };
 }

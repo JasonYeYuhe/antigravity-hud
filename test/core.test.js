@@ -418,10 +418,10 @@ test('cdp findAvailableCdpPort skips occupied ports and target filter ignores Ch
       true
     );
     const isTarget = (url) => isAntigravityPageTarget({ type: 'page', title: 'Antigravity', url, webSocketDebuggerUrl: 'ws://127.0.0.1:9223/1' });
-    for (const url of ['https://127.0.0.1:54321/', 'https://127.0.0.1:54321', 'http://localhost:3000/x', 'vscode-file://vscode-app/workbench.html']) {
+    for (const url of ['https://127.0.0.1:54321/', 'https://127.0.0.1:54321', 'vscode-file://vscode-app/workbench.html']) {
       assert.equal(isTarget(url), true, url);
     }
-    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/']) {
+    for (const url of ['https://evil.example/index.html', 'https://127.0.0.1.evil.example/', 'https://127.0.0.1@evil.example/', 'https://localhost:80@evil.example/', 'blob:https://evil.example/1', 'http://localhost:3000/index.html', 'http://127.0.0.1:3789/', 'file:///Users/x/Downloads/antigravity.html', 'file:///x/index.html?antigravity/']) {
       assert.equal(isTarget(url), false, url);
     }
   } finally {
@@ -663,6 +663,8 @@ test('other web pages can neither read the HUD nor act on it', async () => {
       { Origin: 'https://evil.example' },
       { Origin: 'null' },
       { Origin: 'http://127.0.0.1:8000' },
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site' },
       { Host: `evil.example:${port}` },
       { Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` }
     ];
@@ -677,6 +679,9 @@ test('other web pages can neither read the HUD nor act on it', async () => {
         assert.equal((await rawRequest(port, { path: p, method: 'OPTIONS', headers })).status, 403);
       }
     }
+    const bridgePreflight = await rawRequest(port, { path: '/api/bridge/pair', method: 'OPTIONS', headers: { Origin: `http://127.0.0.1:${port}` } });
+    assert.deepEqual([bridgePreflight.status, bridgePreflight.cors], [403, undefined]);
+
     const wrongKey = await rawRequest(port, { path: '/api/snapshot?key=wrong', headers: { Origin: 'https://evil.example' } });
     assert.equal(wrongKey.status, 403);
 
@@ -703,6 +708,10 @@ test('the pill, the HUD\'s own pages and local tools keep working', async () => 
     for (const p of READS.filter((r) => r !== '/api/session/x')) {
       assert.equal((await rawRequest(port, { path: p })).status, 200, p);
     }
+    for (const site of ['same-origin', 'none']) {
+      assert.equal((await rawRequest(port, { path: '/api/snapshot', headers: { 'Sec-Fetch-Site': site } })).status, 200);
+    }
+    assert.equal((await rawRequest(port, { path: '/', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 200, 'a link to the Web UI');
     assert.equal((await fetch(`${url}/`)).headers.get('x-frame-options'), 'DENY');
     const all = JSON.stringify([(await rawRequest(port, { path: '/api/snapshot' })).text, (await rawRequest(port, { path: '/app.js' })).text]);
     assert.ok(!all.includes(pillKey), 'the key is only in the pill');
@@ -739,9 +748,9 @@ test('a removed app loses its access', async () => {
 });
 
 test('privacy-safe telemetry keeps the title and the conversation ID out of alerts', () => {
-  for (const contextPct of [78, 92]) {
+  for (const [contextPct, conversationId] of [[78, 'conv-secret-1'], [92, 'conv-secret-1'], [92, 'context']]) {
     const active = {
-      conversationId: 'conv-secret-1', title: 'Secret title', contextPct, latestContextTokens: 50000,
+      conversationId, title: 'Secret title', contextPct, latestContextTokens: 50000,
       cacheHealth: { state: 'cooling', ttlRemainingSec: 30 }
     };
     const snapshot = { activeSession: active, summary: { today: { costUsd: 9 } } };
@@ -751,12 +760,14 @@ test('privacy-safe telemetry keeps the title and the conversation ID out of aler
     const safe = buildPulseBridgePayload(snapshot, config, { privacySafe: true });
     assert.equal(safe.alerts.length, 3);
     assert.ok(!/secret/i.test(JSON.stringify(safe)), JSON.stringify(safe.alerts));
+    assert.ok(!safe.alerts.some((a) => a.id.endsWith(conversationId)), JSON.stringify(safe.alerts));
+    assert.deepEqual([safe.alerts[0].id, safe.alerts[2].id], ['daily_budget', `cache_cooling_${safe.activeSession.conversationHash}`]);
     assert.ok(safe.alerts[1].message.includes(`${contextPct}%`));
     assert.ok(buildPulseBridgePayload(snapshot, config).alerts[1].message.includes('Secret title'));
   }
 });
 
-test('the watcher replaces a pill that an earlier HUD left behind', () => {
+test('the pill names its HUD without its key, and sends the key with every call', () => {
   const script = buildFloatingPillScript('http://127.0.0.1:3789', 'key-a');
   assert.ok(script.includes(pillId('key-a')));
   assert.notEqual(pillId('key-a'), pillId('key-b'));
