@@ -53,6 +53,14 @@ function getLegacyConfigPath(env = process.env, homeDir = os.homedir(), platform
   return path.join(xdgConfig, 'antigravity-hub', 'config.json');
 }
 
+// Settings saved under the earlier name count until there is a file under the new one,
+// also for callers that pass the standard path themselves.
+function findLegacyConfig(configPath, options) {
+  if (configPath !== getConfigPath(options.env, options.homeDir, options.platform)) return null;
+  const legacyPath = getLegacyConfigPath(options.env, options.homeDir, options.platform);
+  return fs.existsSync(legacyPath) ? legacyPath : null;
+}
+
 function clampNumber(val, fallback, min, max) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -116,11 +124,7 @@ function mergeConfig(partial = {}) {
 
 function loadConfig(options = {}) {
   const configPath = options.configPath || getConfigPath(options.env, options.homeDir, options.platform);
-  const readPath = fs.existsSync(configPath)
-    ? configPath
-    : (!options.configPath && fs.existsSync(getLegacyConfigPath(options.env, options.homeDir, options.platform))
-      ? getLegacyConfigPath(options.env, options.homeDir, options.platform)
-      : null);
+  const readPath = fs.existsSync(configPath) ? configPath : findLegacyConfig(configPath, options);
   if (!readPath) {
     return mergeConfig({});
   }
@@ -135,7 +139,7 @@ function loadConfig(options = {}) {
 
 function saveConfig(nextConfig, options = {}) {
   const configPath = options.configPath || getConfigPath(options.env, options.homeDir, options.platform);
-  const current = loadConfig({ configPath });
+  const current = loadConfig({ ...options, configPath });
   const merged = mergeConfig({
     ...current,
     ...nextConfig,
@@ -159,15 +163,18 @@ function saveConfig(nextConfig, options = {}) {
 
 function resetConfig(options = {}) {
   const configPath = options.configPath || getConfigPath(options.env, options.homeDir, options.platform);
-  if (fs.existsSync(configPath)) {
-    fs.unlinkSync(configPath);
+  fs.rmSync(configPath, { force: true });
+  if (findLegacyConfig(configPath, options)) {
+    // Without a file here the earlier settings would come back.
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, '{}\n', 'utf8');
   }
   return { config: mergeConfig({}), configPath };
 }
 
 function setConfigKey(keyPath, rawValue, options = {}) {
   const configPath = options.configPath || getConfigPath(options.env, options.homeDir, options.platform);
-  const current = loadConfig({ configPath });
+  const current = loadConfig({ ...options, configPath });
   const parts = String(keyPath || '').split('.').filter(Boolean);
   if (parts.length === 0) {
     throw new Error('Config key is required');
@@ -193,7 +200,7 @@ function setConfigKey(keyPath, rawValue, options = {}) {
     cursor = cursor[p];
   }
   cursor[parts[parts.length - 1]] = parsedVal;
-  return saveConfig(next, { configPath });
+  return saveConfig(next, { ...options, configPath });
 }
 
 module.exports = {

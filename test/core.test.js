@@ -98,6 +98,68 @@ test('config loads defaults, persists updates, supports nested set and custom pr
   }
 });
 
+test('settings saved under the earlier name stay in use in the Web UI, on a change, and until a reset', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hud-rename-'));
+  const names = ['APPDATA', 'XDG_CONFIG_HOME', 'ANTIGRAVITY_HUD_CONFIG', 'ANTIGRAVITY_HUB_CONFIG'];
+  const before = names.map((name) => [name, process.env[name]]);
+  const legacyPath = path.join(tmpDir, 'antigravity-hub', 'config.json');
+  const newPath = path.join(tmpDir, 'antigravity-hud', 'config.json');
+  let srv;
+  try {
+    for (const name of names) delete process.env[name];
+    process.env.APPDATA = tmpDir;
+    process.env.XDG_CONFIG_HOME = tmpDir;
+    const legacy = JSON.stringify({ lang: 'zh', cacheTtlSec: 600, alerts: { dailyBudgetUsd: 25 } });
+    fs.mkdirSync(path.dirname(legacyPath));
+    fs.writeFileSync(legacyPath, legacy, 'utf8');
+
+    srv = createDashboardServer({
+      port: 0,
+      brainDir: path.join(tmpDir, 'brain'),
+      bridgeStorePath: path.join(tmpDir, 'bridge.json'),
+      officialQuotaPath: path.join(tmpDir, 'official-quota.json'),
+      bridgeFilePath: path.join(tmpDir, 'pulse-snapshot.json')
+    });
+    const { url } = await srv.start();
+    const shown = (await (await fetch(`${url}/api/config`)).json()).config;
+    assert.deepEqual([shown.lang, shown.cacheTtlSec, shown.alerts.dailyBudgetUsd], ['zh', 600, 25]);
+
+    const res = await fetch(`${url}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cacheTtlSec: 900 })
+    });
+    assert.equal(res.status, 200);
+    let now = loadConfig();
+    assert.deepEqual([now.lang, now.cacheTtlSec, now.alerts.dailyBudgetUsd], ['zh', 900, 25]);
+
+    fs.unlinkSync(newPath);
+    setConfigKey('alerts.dailyBudgetUsd', '12.5');
+    now = loadConfig();
+    assert.deepEqual([now.lang, now.cacheTtlSec, now.alerts.dailyBudgetUsd], ['zh', 600, 12.5]);
+
+    resetConfig();
+    now = loadConfig();
+    assert.deepEqual([now.lang, now.cacheTtlSec, now.alerts.dailyBudgetUsd], ['en', 300, 10]);
+    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacy);
+
+    if (process.platform !== 'win32') {
+      fs.unlinkSync(newPath);
+      fs.symlinkSync(legacyPath, newPath);
+      resetConfig();
+      assert.equal(loadConfig().lang, 'en');
+      assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacy);
+    }
+  } finally {
+    if (srv) await srv.stop();
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('collector parses USER_EXPLICIT titles, caches incrementally, attributes tool bloat, and links subagents', () => {
   clearTranscriptCache();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hub-col-'));
