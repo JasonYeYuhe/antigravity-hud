@@ -163,12 +163,11 @@ function saveConfig(nextConfig, options = {}) {
 
 function resetConfig(options = {}) {
   const configPath = options.configPath || getConfigPath(options.env, options.homeDir, options.platform);
+  fs.rmSync(configPath, { force: true });
   if (findLegacyConfig(configPath, options)) {
     // Without a file here the earlier settings would come back.
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, '{}\n', 'utf8');
-  } else if (fs.existsSync(configPath)) {
-    fs.unlinkSync(configPath);
   }
   return { config: mergeConfig({}), configPath };
 }

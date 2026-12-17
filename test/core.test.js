@@ -142,6 +142,14 @@ test('settings saved under the earlier name stay in use in the Web UI, on a chan
     now = loadConfig();
     assert.deepEqual([now.lang, now.cacheTtlSec, now.alerts.dailyBudgetUsd], ['en', 300, 10]);
     assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacy);
+
+    if (process.platform !== 'win32') {
+      fs.unlinkSync(newPath);
+      fs.symlinkSync(legacyPath, newPath);
+      resetConfig();
+      assert.equal(loadConfig().lang, 'en');
+      assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacy);
+    }
   } finally {
     if (srv) await srv.stop();
     for (const [name, value] of before) {
